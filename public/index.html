@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="pt">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Real Ghost</title>
+<style>
+:root{--bg:#10131f;--painel:#1a1f31;--texto:#eef1ff;--suave:#99a2c3;--aura:#9ee7ff;--sobe:#2fd48a;--desce:#ff5d73}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--texto);font:16px/1.5 system-ui,sans-serif}
+main{max-width:760px;margin:auto;padding:16px}
+h1{font:italic 700 2.4rem Georgia,serif;margin:8px 0;text-shadow:0 0 18px var(--aura)}
+input,select,button{width:100%;padding:12px;margin:4px 0;border-radius:8px;border:1px solid #333b5a;background:var(--painel);color:var(--texto);font:inherit}
+button{background:var(--aura);color:var(--bg);font-weight:700;cursor:pointer}
+button:disabled{opacity:.5;cursor:wait}
+canvas{width:100%;height:280px;background:var(--painel);border-radius:8px}
+#res{white-space:pre-wrap;background:var(--painel);border-left:4px solid var(--aura);border-radius:8px;padding:16px;min-height:60px}
+small,#estado,#relogio{color:var(--suave)}
+</style>
+</head>
+<body>
+<main>
+<h1>👻 The Real Ghost</h1>
+<div id="relogio"></div>
+<div id="estado">A ligar à Deriv…</div>
+<input id="busca" placeholder="Procurar mercado">
+<select id="simbolo" aria-label="Mercado"></select>
+<select id="tempo" aria-label="Tempo da vela">
+  <option value="60">Velas de 1 minuto</option>
+  <option value="300" selected>Velas de 5 minutos</option>
+  <option value="900">Velas de 15 minutos</option>
+  <option value="3600">Velas de 1 hora</option>
+</select>
+<canvas id="grafico"></canvas>
+<button id="analisar">Analisar agora</button>
+<div id="res">O sinal aparece aqui.</div>
+<h2>Histórico</h2>
+<div id="placar"></div>
+<ul id="historico"></ul>
+<p><small>Os sinais são estimativas, sem garantia de lucro. Teste primeiro em conta demo.</small></p>
+</main>
+<script>
+const URL_DERIV='wss://api.derivws.com/trading/v1/options/ws/public';
+const $=id=>document.getElementById(id);
+let ws,seq=0,mercados=[],velas=[];
+const espera=new Map();
+
+function ligar(){
+  ws=new WebSocket(URL_DERIV);
+  ws.onopen=async()=>{
+    $('estado').textContent='🟢 Ligado à Deriv';
+    try{
+      const r=await pedir({active_symbols:'brief'});
+      mercados=r.active_symbols;
+      listar();
+    }catch(e){$('estado').textContent='Erro: '+e.message}
+  };
+  ws.onmessage=e=>{
+    const d=JSON.parse(e.data),p=espera.get(d.req_id);
+    if(!p)return;
+    espera.delete(d.req_id);
+    d.error?p.erro(new Error(d.error.message)):p.ok(d);
+  };
+  ws.onclose=()=>{
+    $('estado').textContent='🔴 Sem ligação. A tentar de novo…';
+    setTimeout(ligar,3000);
+  };
+}
+function pedir(msg){
+  return new Promise((ok,erro)=>{
+    if(ws.readyState!==1)return erro(new Error('Sem ligação à Deriv'));
+    const id=++seq;
+    espera.set(id,{ok,erro});
+    ws.send(JSON.stringify({...msg,req_id:id}));
+    setTimeout(()=>{if(espera.delete(id))erro(new Error('A Deriv demorou a responder'))},12000);
+  });
+}
+
+const bonito=t=>String(t||'outros').replace(/_/g,' ').replace(/\b\w/g,c=>c.toUpperCase());
+function listar(){
+  const atual=$('simbolo').value,q=$('busca').value.toLowerCase(),grupos={};
+  mercados.filter(m=>m.underlying_symbol_name.toLowerCase().includes(q)).forEach(m=>{
+    const g=bonito(m.market)+' / '+bonito(m.submarket);
+    (grupos[g]=grupos[g]||[]).push(m);
+  });
+  $('simbolo').replaceChildren(...Object.keys(grupos).sort().map(g=>{
+    const og=document.createElement('optgroup');
+    og.label='📁 '+g;
+    grupos[g].forEach(m=>og.append(new Option(m.underlying_symbol_name+(m.exchange_is_open?'':' (fechado)'),m.underlying_symbol)));
+    return og;
+  }));
+  if([...$('simbolo').options].some(o=>o.value===atual))$('simbolo').value=atual;
+  $('estado').textContent='🟢 '+mercados.length+' mercados carregados da Deriv';
+  if($('simbolo').value!==atual)atualizar();
+}
+
+async function buscarVelas(s,g){
+  const r=await pedir({ticks_history:s,style:'candles',granularity:g,count:120,end:'latest'});
+  return r.candles.map(c=>({t:+c.epoch,o:+c.open,h:+c.high,l:+c.low,c:+c.close}));
+}
+let ocupado=false;
+async function atualizar(){
+  const s=$('simbolo').value,g=+$('tempo').value;
+  if(!s||ocupado||ws.readyState!==1)return;
+  ocupado=true;
+  try{
+    const v=await buscarVelas(s,g);
+    if(s===$('simbolo').value){velas=v;desenhar()}
+  }catch(e){velas=[];desenhar();$('estado').textContent='Erro: '+e.message}
+  ocupado=false;
+}
+function desenhar(){
+  const cv=$('grafico'),W=cv.width=cv.clientWidth,H=cv.height=280,x=cv.getContext('2d');
+  const v=velas.slice(-60);
+  if(!v.length)return;
+  const max=Math.max(...v.map(k=>k.h)),min=Math.min(...v.map(k=>k.l));
+  const y=p=>10+(max-p)/(max-min||1)*(H-30),passo=W/v.length;
+  v.forEach((k,i)=>{
+    const cx=i*passo+passo/2;
+    x.fillStyle=x.strokeStyle=k.c>=k.o?'#2fd48a':'#ff5d73';
+    x.beginPath();x.moveTo(cx,y(k.h));x.lineTo(cx,y(k.l));x.stroke();
+    x.fillRect(cx-passo*.3,y(Math.max(k.o,k.c)),passo*.6,Math.max(1,Math.abs(y(k.o)-y(k.c))));
+  });
+  x.fillStyle='#eef1ff';
+  x.fillText('Preço: '+v.at(-1).c,8,H-6);
+}
+
+function ema(a,n){const k=2/(n+1);return a.reduce((m,p)=>p*k+m*(1-k))}
+function rsi(a,n=14){
+  let g=0,p=0;
+  a.slice(-n-1).forEach((v,i,s)=>{if(i){const d=v-s[i-1];d>0?g+=d:p-=d}});
+  return g+p?100*g/(g+p):50;
+}
+const atr=v=>v.slice(-14).reduce((s,k)=>s+k.h-k.l,0)/14;
+const hora=seg=>new Date(seg*1000).toLocaleTimeString('pt-PT',{timeZone:'Africa/Maputo',hour:'2-digit',minute:'2-digit'});
+
+async function analisar(){
+  const s=$('simbolo').value,g=+$('tempo').value;
+  const m=mercados.find(k=>k.underlying_symbol===s),res=$('res');
+  if(!m)return res.textContent='Escolha um mercado.';
+  if(!m.exchange_is_open||m.is_trading_suspended)return res.textContent='Este mercado está fechado agora. Escolha outro.';
+  $('analisar').disabled=true;
+  res.textContent='👻 A analisar o gráfico…';
+  try{
+    const todas=await buscarVelas(s,g);
+    const agora=Date.now()/1000;
+    const v=todas.filter(k=>k.t+g<=agora);
+    if(v.length<30||agora-todas.at(-1).t>g*3)throw new Error('Dados insuficientes ou desatualizados neste mercado.');
+    const c=v.map(k=>k.c);
+    const dados={mercado:m.underlying_symbol_name,segundos_por_vela:g,preco_atual:todas.at(-1).c,
+      ema9:ema(c,9),ema21:ema(c,21),rsi14:rsi(c),atr14:atr(v),
+      velas_ohlc:v.slice(-50).map(k=>[k.o,k.h,k.l,k.c])};
+    const r=await fetch('/api/analisar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(dados)});
+    const a=await r.json();
+    if(!r.ok)throw new Error(a.erro);
+    const cabeca='👻 THE REAL GHOST\n'+m.underlying_symbol_name+'\n\n';
+    if(a.sinal!=='COMPRA'&&a.sinal!=='VENDA'){
+      res.textContent=cabeca+'⚪ AGUARDAR (sem entrada clara)\n📝 '+a.motivo;
+      return;
+    }
+    const atual=(await buscarVelas(s,g)).at(-1).c;
+    const compra=a.sinal==='COMPRA',saida=Number(a.saida),n=Math.round(a.velas);
+    if(!(n>=1&&n<=12)||!(compra?saida>atual:saida<atual)){
+      res.textContent=cabeca+'⚪ AGUARDAR (o preço mudou ou o sinal não é coerente)';
+      return;
+    }
+    const entrada=(Math.floor(Date.now()/1000/g)+1)*g;
+    const casas=Math.max(0,Math.round(-Math.log10(m.pip_size)));
+    res.textContent=cabeca+
+      (compra?'✅ COMPRA 🟢':'✅ VENDA 🔴')+
+      '\n🎯 Ponto de Entrada: '+atual.toFixed(casas)+
+      '\n⏰ Hora de Entrada: '+hora(entrada)+
+      '\n⏳ Duração da Tendência: '+(n*g/60)+' minutos (estimativa)'+
+      '\n🎯 Ponto de Saída: '+saida.toFixed(casas)+
+      '\n⏰ Hora de Saída: '+hora(entrada+n*g)+
+      '\n🇲🇿 Hora de Moçambique (CAT)'+
+      '\n\n📝 '+a.motivo;
+    sinais.unshift({s,nome:m.underlying_symbol_name,compra,entrada,fim:entrada+n*g});
+    guardar();
+  }catch(e){res.textContent='Não foi possível analisar. '+e.message}
+  finally{$('analisar').disabled=false}
+}
+
+let sinais=[];
+try{sinais=JSON.parse(localStorage.getItem('ghost_sinais'))||[]}catch(e){}
+function guardar(){
+  sinais=sinais.slice(0,100);
+  try{localStorage.setItem('ghost_sinais',JSON.stringify(sinais))}catch(e){}
+  mostrar();
+}
+function mostrar(){
+  const feitos=sinais.filter(k=>k.res),g=feitos.filter(k=>k.res==='✅ Ganhou').length;
+  $('placar').textContent=feitos.length?'Acertos: '+g+' de '+feitos.length+' ('+Math.round(100*g/feitos.length)+'%)':'Ainda sem resultados.';
+  $('historico').replaceChildren(...sinais.slice(0,15).map(k=>{
+    const li=document.createElement('li');
+    li.textContent=hora(k.entrada)+' '+k.nome+' '+(k.compra?'🟢':'🔴')+' '+(k.res||'⏳ Em curso');
+    return li;
+  }));
+}
+async function preco(s,t){
+  const r=await pedir({ticks_history:s,style:'ticks',count:1,end:String(t)});
+  return +r.history.prices[0];
+}
+async function conferir(){
+  if(ws.readyState!==1)return;
+  for(const k of sinais.filter(k=>!k.res&&k.fim+5<Date.now()/1000)){
+    try{
+      const a=await preco(k.s,k.entrada),b=await preco(k.s,k.fim);
+      k.res=a===b?'➖ Empate':(b>a)===k.compra?'✅ Ganhou':'❌ Perdeu';
+      guardar();
+    }catch(e){}
+  }
+}
+mostrar();
+setInterval(conferir,15000);
+$('busca').oninput=listar;
+$('simbolo').onchange=$('tempo').onchange=()=>{velas=[];$('res').textContent='O sinal aparece aqui.';atualizar()};
+$('analisar').onclick=analisar;
+setInterval(atualizar,3000);
+setInterval(()=>$('relogio').textContent='🇲🇿 Hora em Moçambique: '+new Date().toLocaleTimeString('pt-PT',{timeZone:'Africa/Maputo'}),1000);
+ligar();
+</script>
+</body>
+</html>
