@@ -1,0 +1,7 @@
+THE REAL GHOST
+1. Instale o Node.js (versão LTS).
+2. Abra chaves/chaves.env e cole a sua chave da Gemini.
+3. No terminal, dentro desta pasta: node servidor.js
+4. Abra http://localhost:3000
+Não publique a pasta "chaves". Antes de abrir o site ao público, acrescente login:
+qualquer visitante gastaria a sua quota da Gemini.

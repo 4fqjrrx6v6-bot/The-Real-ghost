@@ -1,0 +1,6 @@
+{
+  "name": "the-real-ghost",
+  "version": "1.0.0",
+  "scripts": { "start": "node servidor.js" },
+  "engines": { "node": ">=18" }
+}
