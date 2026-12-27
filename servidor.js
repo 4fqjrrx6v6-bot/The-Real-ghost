@@ -1,5 +1,5 @@
 const http=require('http'),fs=require('fs'),path=require('path');
-const MODELOS=['gemini-3.8-flash','gemini-3.5-flash-lite'];
+const MODELOS=['gemini-3.5-flash','gemini-3.5-flash-lite'];
 const env={};
 const ficheiro=path.join(__dirname,'chaves','chaves.env');
 for(const l of (fs.existsSync(ficheiro)?fs.readFileSync(ficheiro,'utf8'):'').split(/\r?\n/)){
