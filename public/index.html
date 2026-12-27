@@ -20,7 +20,7 @@ small,#estado,#relogio{color:var(--suave)}
 </head>
 <body>
 <main>
-<h1>👻 The Real Ghost</h1>
+<h1>The Real Ghost</h1>
 <div id="relogio"></div>
 <div id="estado">A ligar à Deriv…</div>
 <input id="busca" placeholder="Procurar mercado">
@@ -33,10 +33,13 @@ small,#estado,#relogio{color:var(--suave)}
 </select>
 <canvas id="grafico"></canvas>
 <button id="analisar">Analisar agora</button>
+<button id="testar">Testar regra no passado</button>
+<div id="teste"></div>
 <div id="res">O sinal aparece aqui.</div>
 <h2>Histórico</h2>
 <div id="placar"></div>
 <ul id="historico"></ul>
+<button id="limpar">🗑️ Limpar histórico</button>
 <p><small>Os sinais são estimativas, sem garantia de lucro. Teste primeiro em conta demo.</small></p>
 </main>
 <script>
@@ -94,8 +97,8 @@ function listar(){
   if($('simbolo').value!==atual)atualizar();
 }
 
-async function buscarVelas(s,g){
-  const r=await pedir({ticks_history:s,style:'candles',granularity:g,count:120,end:'latest'});
+async function buscarVelas(s,g,count=120){
+  const r=await pedir({ticks_history:s,style:'candles',granularity:g,count,end:'latest'});
   return r.candles.map(c=>({t:+c.epoch,o:+c.open,h:+c.high,l:+c.low,c:+c.close}));
 }
 let ocupado=false;
@@ -134,6 +137,30 @@ function rsi(a,n=14){
 const atr=v=>v.slice(-14).reduce((s,k)=>s+k.h-k.l,0)/14;
 const hora=seg=>new Date(seg*1000).toLocaleTimeString('pt-PT',{timeZone:'Africa/Maputo',hour:'2-digit',minute:'2-digit'});
 
+// Regra: médias alinhadas, RSI moderado e última vela na mesma direção.
+function regra(v){
+  const c=v.map(k=>k.c),k=v.at(-1),a=ema(c,9),b=ema(c,21),d=ema(c,50),r=rsi(c);
+  if(a>b&&b>d&&r>50&&r<68&&k.c>k.o)return 'COMPRA';
+  if(a<b&&b<d&&r<50&&r>32&&k.c<k.o)return 'VENDA';
+  return null;
+}
+async function testar(){
+  const s=$('simbolo').value,g=+$('tempo').value,out=$('teste');
+  out.textContent='A testar no passado…';
+  try{
+    const v=await buscarVelas(s,g,1000);
+    let ganhos=0,total=0;
+    for(let i=120;i+3<v.length;i++){
+      const d=regra(v.slice(i-120,i));
+      if(!d)continue;
+      const dif=v[i+2].c-v[i].o;
+      total++;
+      if(d==='COMPRA'?dif>0:dif<0)ganhos++;
+      i+=2;
+    }
+    out.textContent=total?'Teste da regra (sem Gemini): '+ganhos+' de '+total+' acertos ('+Math.round(100*ganhos/total)+'%)':'A regra não deu sinais neste período.';
+  }catch(e){out.textContent='Erro no teste: '+e.message}
+}
 async function analisar(){
   const s=$('simbolo').value,g=+$('tempo').value;
   const m=mercados.find(k=>k.underlying_symbol===s),res=$('res');
@@ -142,11 +169,13 @@ async function analisar(){
   $('analisar').disabled=true;
   res.textContent='👻 A analisar o gráfico…';
   try{
-    const todas=await buscarVelas(s,g);
+    const todas=await buscarVelas(s,g,121);
     const agora=Date.now()/1000;
     const v=todas.filter(k=>k.t+g<=agora);
     if(v.length<30||agora-todas.at(-1).t>g*3)throw new Error('Dados insuficientes ou desatualizados neste mercado.');
     const c=v.map(k=>k.c);
+    const direcao=regra(v.slice(-120));
+    if(!direcao){res.textContent='👻 THE REAL GHOST\n'+m.underlying_symbol_name+'\n\n⚪ AGUARDAR (o filtro não encontrou tendência clara)';return}
     const dados={mercado:m.underlying_symbol_name,segundos_por_vela:g,preco_atual:todas.at(-1).c,
       ema9:ema(c,9),ema21:ema(c,21),rsi14:rsi(c),atr14:atr(v),
       velas_ohlc:v.slice(-50).map(k=>[k.o,k.h,k.l,k.c])};
@@ -154,12 +183,12 @@ async function analisar(){
     const a=await r.json();
     if(!r.ok)throw new Error(a.erro);
     const cabeca='👻 THE REAL GHOST\n'+m.underlying_symbol_name+'\n\n';
-    if(a.sinal!=='COMPRA'&&a.sinal!=='VENDA'){
+    if(a.sinal!==direcao){
       res.textContent=cabeca+'⚪ AGUARDAR (sem entrada clara)\n📝 '+a.motivo;
       return;
     }
     const atual=(await buscarVelas(s,g)).at(-1).c;
-    const compra=a.sinal==='COMPRA',saida=Number(a.saida),n=Math.round(a.velas);
+    const compra=a.sinal==='COMPRA',n=3,saida=atual+(compra?1:-1)*atr(v);
     if(!(n>=1&&n<=12)||!(compra?saida>atual:saida<atual)){
       res.textContent=cabeca+'⚪ AGUARDAR (o preço mudou ou o sinal não é coerente)';
       return;
@@ -216,6 +245,10 @@ setInterval(conferir,15000);
 $('busca').oninput=listar;
 $('simbolo').onchange=$('tempo').onchange=()=>{velas=[];$('res').textContent='O sinal aparece aqui.';atualizar()};
 $('analisar').onclick=analisar;
+$('testar').onclick=testar;
+$('limpar').onclick=()=>{
+  if(confirm('Apagar todo o histórico? Não é possível recuperar.')){sinais=[];guardar()}
+};
 setInterval(atualizar,3000);
 setInterval(()=>$('relogio').textContent='🇲🇿 Hora em Moçambique: '+new Date().toLocaleTimeString('pt-PT',{timeZone:'Africa/Maputo'}),1000);
 ligar();
